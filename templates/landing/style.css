@@ -1,0 +1,10 @@
+:root { --fg:#111; --bg:#fafafa; --accent:#2b6cb0; }
+* { box-sizing:border-box; }
+body { font-family: system-ui, -apple-system, sans-serif; margin:0; color:var(--fg); background:var(--bg); }
+.hero { padding:6rem 2rem; text-align:center; background:linear-gradient(180deg,#fff,#e9eef5); }
+.hero h1 { font-size:2.5rem; margin:0 0 .5rem; }
+.cta { display:inline-block; margin-top:1.5rem; padding:.8rem 1.6rem; background:var(--accent); color:#fff; text-decoration:none; border-radius:4px; }
+section { max-width:720px; margin:3rem auto; padding:0 1.5rem; }
+section h2 { border-bottom:1px solid #ccc; padding-bottom:.3rem; }
+footer { text-align:center; padding:2rem; color:#666; font-size:.9rem; }
+footer a { color:var(--accent); }

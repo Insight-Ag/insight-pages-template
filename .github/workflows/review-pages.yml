@@ -1,0 +1,348 @@
+name: AI Review Gate (Pages)
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+  deployments: write
+
+env:
+  # The template the PR touches most. The build-and-preview job detects this
+  # automatically; override by PR label `template:<slug>` if needed.
+  DEFAULT_TEMPLATE: landing
+
+jobs:
+  static-scan:
+    name: Static Scan (semgrep + htmlhint + eslint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install semgrep
+        run: pip install semgrep
+
+      - name: Run semgrep
+        run: |
+          semgrep ci --config auto --json --output /tmp/semgrep.json || true
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install htmlhint + eslint
+        run: |
+          npm install -g htmlhint@1 eslint@9
+
+      - name: Run htmlhint over all templates
+        run: |
+          htmlhint --format json "templates/**/*.html" > /tmp/htmlhint.json || true
+          cat /tmp/htmlhint.json | head -c 2000 || true
+
+      - name: Run eslint over JS (if any)
+        run: |
+          find templates -name '*.js' -not -path '*/node_modules/*' -print > /tmp/jsfiles.txt
+          if [ -s /tmp/jsfiles.txt ]; then
+            eslint --no-eslintrc --no-config-lookup --rule '{"no-eval":"error","no-implied-eval":"error"}' \
+              $(cat /tmp/jsfiles.txt) --format json > /tmp/eslint.json 2>/dev/null || true
+          else
+            echo '[]' > /tmp/eslint.json
+          fi
+
+      - name: Concat _headers for AI review
+        run: |
+          find templates -name '_headers' -print -exec cat {} \; > /tmp/headers.concat || true
+
+      - name: Upload scan reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: scan-reports
+          path: |
+            /tmp/semgrep.json
+            /tmp/htmlhint.json
+            /tmp/eslint.json
+            /tmp/headers.concat
+          if-no-files-found: warn
+
+  build-and-preview:
+    name: Build + Preview Deploy
+    runs-on: ubuntu-latest
+    needs: static-scan
+    timeout-minutes: 10
+    outputs:
+      preview_url: ${{ steps.deploy.outputs.preview_url }}
+      template: ${{ steps.pick.outputs.template }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick template from PR diff
+        id: pick
+        run: |
+          # Use the first touched template folder; fallback to DEFAULT_TEMPLATE.
+          CHANGED=$(git diff --name-only origin/main...HEAD 2>/dev/null | grep -oE '^templates/[^/]+' | sort -u | head -1)
+          TPL=${CHANGED#templates/}
+          TPL=${TPL:-${{ env.DEFAULT_TEMPLATE }}}
+          echo "template=$TPL" >> "$GITHUB_OUTPUT"
+          echo "picked template: $TPL"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build template
+        id: build
+        run: |
+          TPL="${{ steps.pick.outputs.template }}"
+          cd "templates/$TPL"
+          if [ -f package.json ]; then
+            npm ci
+            npm run build
+            OUT="dist"
+          else
+            OUT="."
+          fi
+          echo "out_dir=templates/$TPL/$OUT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: page-dist
+          path: ${{ steps.build.outputs.out_dir }}
+
+      - name: Deploy preview to CF Pages (if token available)
+        id: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::warning::CLOUDFLARE_* secrets missing — skipping CF Pages preview deploy. Local artifact is still uploaded."
+            echo "preview_url=about:blank" >> "$GITHUB_OUTPUT"
+            # Fallback: serve locally via http-server for k6 downstream
+            exit 0
+          fi
+          npm install -g wrangler@3
+          PROJECT="page-ci-${{ steps.pick.outputs.template }}-preview"
+          # Create project if missing (idempotent)
+          wrangler pages project create "$PROJECT" --production-branch main 2>/dev/null || true
+          OUT_DIR="${{ steps.build.outputs.out_dir }}"
+          DEPLOY_JSON=$(wrangler pages deploy "$OUT_DIR" --project-name="$PROJECT" --branch="pr-${{ github.event.pull_request.number }}" --commit-dirty=true 2>&1 | tee /tmp/wrangler.log)
+          URL=$(grep -oE 'https://[a-z0-9-]+\.[a-z0-9-]+\.pages\.dev' /tmp/wrangler.log | head -1)
+          echo "preview_url=${URL:-about:blank}" >> "$GITHUB_OUTPUT"
+          echo "Preview: $URL"
+
+  k6-light:
+    name: k6 Light (1→20 VUs, 30s)
+    runs-on: ubuntu-latest
+    needs: build-and-preview
+    timeout-minutes: 8
+    outputs:
+      p95_ms: ${{ steps.k6.outputs.p95_ms }}
+    steps:
+      - name: Fetch dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: page-dist
+          path: ./dist
+
+      - name: Serve dist locally (fallback)
+        run: |
+          npx --yes http-server ./dist -p 8080 > /tmp/http.log 2>&1 &
+          echo $! > /tmp/http.pid
+          for i in 1 2 3 4 5; do curl -sf http://127.0.0.1:8080/ >/dev/null && break || sleep 1; done
+
+      - name: Install k6
+        run: |
+          sudo gpg -k
+          sudo gpg --no-default-keyring --keyring /usr/share/keyrings/k6-archive-keyring.gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69
+          echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" | sudo tee /etc/apt/sources.list.d/k6.list
+          sudo apt-get update
+          sudo apt-get install -y k6
+
+      - name: Write k6 scenario
+        env:
+          TARGET: ${{ needs.build-and-preview.outputs.preview_url }}
+        run: |
+          # Prefer the CF preview URL; fall back to local server.
+          if [ -z "$TARGET" ] || [ "$TARGET" = "about:blank" ]; then
+            TARGET="http://127.0.0.1:8080/"
+          fi
+          echo "k6 target: $TARGET"
+          cat > /tmp/loadtest.js << EOF
+          import http from 'k6/http';
+          import { sleep, check } from 'k6';
+          export const options = {
+            stages: [
+              { duration: '10s', target: 5 },
+              { duration: '15s', target: 20 },
+              { duration: '5s',  target: 0 },
+            ],
+            thresholds: {
+              http_req_failed: ['rate<0.01'],
+              http_req_duration: ['p(95)<500'],
+            },
+          };
+          export default function () {
+            const r = http.get('${TARGET}');
+            check(r, { 'status 200/301/302': (res) => [200,301,302].includes(res.status) });
+            sleep(0.1);
+          }
+          EOF
+
+      - name: Run k6
+        id: k6
+        run: |
+          set +e
+          k6 run --summary-export=/tmp/k6-report.json /tmp/loadtest.js
+          K6_EXIT=$?
+          set -e
+          P95=$(python3 -c "import json; d=json.load(open('/tmp/k6-report.json')); print(int(d['metrics']['http_req_duration']['p(95)']))" 2>/dev/null || echo "0")
+          echo "p95_ms=$P95" >> "$GITHUB_OUTPUT"
+          echo "k6 p95=${P95}ms (exit=$K6_EXIT)"
+          # Threshold enforcement happens here: non-zero exit = threshold breach.
+          if [ "$K6_EXIT" != "0" ]; then
+            echo "::error::k6 thresholds breached (p95<500ms or failure rate)"
+            exit 1
+          fi
+
+      - name: Stop server
+        if: always()
+        run: kill "$(cat /tmp/http.pid)" 2>/dev/null || true
+
+      - name: Upload k6 report
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-report
+          path: /tmp/k6-report.json
+
+  ai-review:
+    name: AI Review (Haiku + optional Sonnet escalation)
+    runs-on: ubuntu-latest
+    needs: [static-scan, k6-light]
+    timeout-minutes: 10
+    outputs:
+      verdict_json: ${{ steps.review.outputs.verdict_json }}
+      diff_sha: ${{ steps.hashes.outputs.diff_sha }}
+      readme_sha: ${{ steps.hashes.outputs.readme_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install SDK
+        run: pip install anthropic==0.39.0
+
+      - name: Download scan reports
+        uses: actions/download-artifact@v4
+        with:
+          name: scan-reports
+          path: /tmp/reports
+
+      - name: Download k6 report
+        uses: actions/download-artifact@v4
+        with:
+          name: k6-report
+          path: /tmp/reports
+
+      - name: Check ANTHROPIC_API_KEY present
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+            echo "::error::ANTHROPIC_API_KEY secret is missing. Needs real key — the review gate cannot run."
+            exit 1
+          fi
+          echo "key present (len=${#ANTHROPIC_API_KEY})"
+
+      - name: Compute diff
+        run: |
+          git fetch origin main --depth=50
+          git diff origin/main...HEAD > /tmp/pr.diff
+          wc -c /tmp/pr.diff
+
+      - name: Hash inputs
+        id: hashes
+        run: |
+          DSHA=$(sha256sum /tmp/pr.diff | awk '{print $1}')
+          RSHA=$(sha256sum README.md | awk '{print $1}')
+          echo "diff_sha=$DSHA" >> "$GITHUB_OUTPUT"
+          echo "readme_sha=$RSHA" >> "$GITHUB_OUTPUT"
+
+      - name: Run AI reviewer
+        id: review
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          K6_P95_MS: ${{ needs.k6-light.outputs.p95_ms }}
+        run: |
+          python scripts/ai-review.py \
+            --diff /tmp/pr.diff \
+            --readme README.md \
+            --k6 /tmp/reports/k6-report.json \
+            --semgrep /tmp/reports/semgrep.json \
+            --htmlhint /tmp/reports/htmlhint.json \
+            --headers /tmp/reports/headers.concat \
+            --out /tmp/verdict.json
+          cat /tmp/verdict.json
+          VERDICT_JSON=$(python -c "import json; print(json.dumps(json.load(open('/tmp/verdict.json'))))")
+          echo "verdict_json<<EOF" >> "$GITHUB_OUTPUT"
+          echo "$VERDICT_JSON" >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verdict
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-verdict
+          path: /tmp/verdict.json
+
+      - name: Enforce verdict
+        run: |
+          python - << 'PY'
+          import json, sys
+          v = json.load(open('/tmp/verdict.json'))
+          print("Verdict:", v)
+          if v.get("verdict") == "fail" or v.get("blockers"):
+              print("::error::AI review BLOCKED this PR")
+              sys.exit(1)
+          PY
+
+  evaluator:
+    name: Evaluator (second-pass anti-injection)
+    runs-on: ubuntu-latest
+    needs: ai-review
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install SDK
+        run: pip install anthropic==0.39.0
+
+      - name: Run evaluator
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          VERDICT_JSON: ${{ needs.ai-review.outputs.verdict_json }}
+          DIFF_SHA: ${{ needs.ai-review.outputs.diff_sha }}
+          README_SHA: ${{ needs.ai-review.outputs.readme_sha }}
+        run: |
+          python scripts/evaluator.py

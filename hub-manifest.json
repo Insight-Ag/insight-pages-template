@@ -1,0 +1,9 @@
+{
+  "version": "1",
+  "templates": [
+    {"slug":"landing","name":"Landing page","description":"Página de abertura com hero + CTA","category":"marketing","build":"none","path":"templates/landing"},
+    {"slug":"portfolio","name":"Portfólio","description":"Grid de projetos + sobre","category":"pessoal","build":"none","path":"templates/portfolio"},
+    {"slug":"docs","name":"Documentação","description":"Docs estático com sidebar","category":"técnico","build":"astro","path":"templates/docs"},
+    {"slug":"form-collect","name":"Formulário","description":"Coleta de dados via Supabase","category":"coleta","build":"none","path":"templates/form-collect"}
+  ]
+}

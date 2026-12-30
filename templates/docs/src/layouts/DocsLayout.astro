@@ -1,0 +1,33 @@
+---
+const { title = 'Docs' } = Astro.props;
+---
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { font-family: system-ui, sans-serif; margin:0; color:#111; display:flex; min-height:100vh; }
+      aside { width:220px; background:#f4f4f6; padding:1.5rem 1rem; border-right:1px solid #e5e5e5; }
+      aside h2 { font-size:.9rem; text-transform:uppercase; color:#555; margin:0 0 .5rem; }
+      aside a { display:block; padding:.3rem 0; color:#2b6cb0; text-decoration:none; }
+      main { flex:1; padding:2rem 3rem; max-width:860px; }
+      h1 { margin-top:0; }
+      pre { background:#f6f6f6; padding:1rem; overflow:auto; border-radius:4px; }
+      code { font-family: ui-monospace, Menlo, monospace; }
+    </style>
+  </head>
+  <body>
+    <aside>
+      <h2>Docs</h2>
+      <a href="/">Introdução</a>
+      <a href="/instalacao">Instalação</a>
+      <a href="/uso">Uso</a>
+    </aside>
+    <main>
+      <slot />
+    </main>
+  </body>
+</html>

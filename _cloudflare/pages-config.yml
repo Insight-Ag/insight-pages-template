@@ -1,0 +1,22 @@
+# CF Pages build settings template.
+# The hub renders one of these per published page and stores it alongside the deploy record.
+#
+# Equivalent `wrangler pages project create` flags / dashboard fields.
+project_name_pattern: "page-<alias>-<slug>"
+production_branch: main
+build:
+  landing:
+    command: ""               # plain HTML, no build
+    output_dir: "templates/landing"
+  portfolio:
+    command: ""
+    output_dir: "templates/portfolio"
+  docs:
+    command: "cd templates/docs && npm ci && npm run build"
+    output_dir: "templates/docs/dist"
+  form-collect:
+    command: ""
+    output_dir: "templates/form-collect"
+
+custom_domain_pattern: "page-<alias>-<slug>.insightag.com.br"
+access_policy: "insight-zero-trust"   # applied after F1+F2 land

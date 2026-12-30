@@ -1,0 +1,3 @@
+# Hub rewrites /__supabase/collect to the real Supabase Edge Function on publish.
+# Example (hub fills <PROJECT_REF> and <FUNCTION>):
+# /__supabase/collect  https://<PROJECT_REF>.functions.supabase.co/<FUNCTION>  200

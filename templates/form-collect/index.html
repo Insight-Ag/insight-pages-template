@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Formulário — Insight</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <main>
+    <h1>Fale com a gente</h1>
+    <form id="f">
+      <label>Nome<input name="nome" required /></label>
+      <label>E-mail<input name="email" type="email" required /></label>
+      <label>Mensagem<textarea name="mensagem" rows="4" required></textarea></label>
+      <button type="submit">Enviar</button>
+      <p id="status" aria-live="polite"></p>
+    </form>
+  </main>
+  <script src="./submit.js"></script>
+</body>
+</html>

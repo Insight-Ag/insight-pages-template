@@ -1,0 +1,9 @@
+* { box-sizing:border-box; }
+body { font-family: system-ui, sans-serif; margin:0; color:#111; background:#fff; }
+nav { display:flex; gap:1rem; padding:1rem 2rem; border-bottom:1px solid #eee; }
+nav a { color:#2b6cb0; text-decoration:none; margin-left:auto; }
+main { max-width:960px; margin:2rem auto; padding:0 1.5rem; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:1rem; }
+article { border:1px solid #e5e5e5; border-radius:6px; padding:1rem; }
+article h3 { margin:0 0 .3rem; }
+section { margin-top:3rem; }
